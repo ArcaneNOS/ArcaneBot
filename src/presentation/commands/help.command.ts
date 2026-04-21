@@ -1,4 +1,4 @@
-import { SlashCommandBuilder } from "discord.js";
+import { MessageFlags, SlashCommandBuilder } from "discord.js";
 
 import type { BuildHelpTextUseCase } from "../../application/use-cases/help/build-help-text.use-case";
 import type {
@@ -24,7 +24,7 @@ export class HelpCommand implements SlashCommand {
   }: SlashCommandExecutionContext): Promise<void> {
     await interaction.reply({
       content: this.buildHelpTextUseCase.execute(),
-      ephemeral: true
+      flags: MessageFlags.Ephemeral
     });
   }
 }

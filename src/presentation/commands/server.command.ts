@@ -1,4 +1,4 @@
-import { EmbedBuilder, SlashCommandBuilder } from "discord.js";
+import { EmbedBuilder, MessageFlags, SlashCommandBuilder } from "discord.js";
 
 import type { BuildGuildOverviewUseCase } from "../../application/use-cases/server/build-guild-overview.use-case";
 import type {
@@ -25,7 +25,7 @@ export class ServerCommand implements SlashCommand {
     if (!interaction.inCachedGuild()) {
       await interaction.reply({
         content: "This command only works inside the configured guild.",
-        ephemeral: true
+        flags: MessageFlags.Ephemeral
       });
       return;
     }
@@ -47,7 +47,7 @@ export class ServerCommand implements SlashCommand {
 
     await interaction.reply({
       embeds: [embed],
-      ephemeral: true
+      flags: MessageFlags.Ephemeral
     });
   }
 }

@@ -4,6 +4,14 @@ Single-guild Discord bot scaffold built with TypeScript and `discord.js`.
 
 Slash commands are synced to one configured guild on every startup through the guild command route, so updates are effectively immediate instead of waiting for global propagation.
 
+The scaffold now includes a private ticket system with:
+
+- one open ticket maximum per user
+- private ticket channels visible only to the opener and support roles
+- operator panel publishing through `/ticket panel`
+- close flow through `/ticket close` or the ticket close button
+- intake modal collecting in-game username, issue details, and an optional image
+
 ## Stack
 
 - Node.js 20+
@@ -44,6 +52,8 @@ Clean architecture rules used here:
 2. Copy `.env.example` to `.env` and fill in:
    - `DISCORD_TOKEN`
    - `DISCORD_GUILD_ID`
+   - optionally `TICKET_BASE_CHANNEL_ID`
+   - optionally `TICKET_SUPPORT_ROLE_IDS`
 
 3. Run the bot in development:
 
@@ -73,3 +83,20 @@ The sample scaffold already includes:
 - `/help`
 - `/ping`
 - `/server`
+- `/ticket panel`
+- `/ticket close`
+
+## Ticket System
+
+- `TICKET_BASE_CHANNEL_ID` is the channel where `/ticket panel` posts the open-ticket button.
+- New ticket channels are created under the same category as that base channel when it has one.
+- Only the ticket opener and support roles can see the channel.
+- Clicking `Open Ticket` opens a modal asking for:
+  - in-game username
+  - issue description
+  - one optional image upload
+- The submitted details are posted automatically in the created ticket channel.
+- Support roles default to:
+  - `1495921335678009455`
+  - `1495917489404510378`
+- Users can only have one open ticket at a time.

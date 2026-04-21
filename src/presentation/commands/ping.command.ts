@@ -1,4 +1,4 @@
-import { SlashCommandBuilder } from "discord.js";
+import { MessageFlags, SlashCommandBuilder } from "discord.js";
 
 import type { BuildPingResponseUseCase } from "../../application/use-cases/ping/build-ping-response.use-case";
 import type {
@@ -23,7 +23,7 @@ export class PingCommand implements SlashCommand {
     interaction
   }: SlashCommandExecutionContext): Promise<void> {
     const startedAt = Date.now();
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     await interaction.editReply(
       this.buildPingResponseUseCase.execute({

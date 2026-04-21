@@ -1,7 +1,8 @@
 import type {
   ChatInputCommandInteraction,
   RESTPostAPIChatInputApplicationCommandsJSONBody,
-  SlashCommandBuilder
+  SlashCommandBuilder,
+  SlashCommandSubcommandsOnlyBuilder
 } from "discord.js";
 
 import type { LoggerPort } from "../../application/ports/logger.port";
@@ -12,7 +13,7 @@ export interface SlashCommandExecutionContext {
 }
 
 export interface SlashCommand {
-  readonly data: SlashCommandBuilder;
+  readonly data: SlashCommandBuilder | SlashCommandSubcommandsOnlyBuilder;
   execute(context: SlashCommandExecutionContext): Promise<void>;
   toJSON(): RESTPostAPIChatInputApplicationCommandsJSONBody;
 }
