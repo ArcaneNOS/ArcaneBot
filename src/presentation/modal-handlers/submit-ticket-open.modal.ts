@@ -1,6 +1,7 @@
 import { EmbedBuilder, MessageFlags, type Attachment } from "discord.js";
 
 import type { BuildTicketWelcomeViewUseCase } from "../../application/use-cases/tickets/build-ticket-welcome-view.use-case";
+import { buildDiscordErrorContext } from "../../infrastructure/discord/discord-api-error";
 import type { DiscordTicketService } from "../../infrastructure/discord/discord-ticket-service";
 import type {
   ModalHandler,
@@ -91,11 +92,16 @@ export class SubmitTicketOpenModalHandler implements ModalHandler {
       embed.setImage(welcomeView.imageUrl);
     }
 
-    await result.channel.send({
-      content: welcomeView.content,
-      embeds: [embed],
-      components: [createRequestCloseTicketActionRow()]
-    });
+    try {
+      await result.channel.send({
+        content: welcomeView.content,
+        embeds: [embed],
+        components: [createRequestCloseTicketActionRow()]
+      });
+    } catch (error) {
+      await this.deleteChannelAfterFailedSetup(result.channel, logger);
+      throw error;
+    }
 
     logger.info("Ticket opened", {
       channelId: result.channel.id,
@@ -107,6 +113,22 @@ export class SubmitTicketOpenModalHandler implements ModalHandler {
     await interaction.editReply(
       `Your ticket has been created: ${result.channel}.`
     );
+  }
+
+  private async deleteChannelAfterFailedSetup(
+    channel: Awaited<ReturnType<DiscordTicketService["openTicket"]>>["channel"],
+    logger: ModalHandlerExecutionContext["logger"]
+  ): Promise<void> {
+    try {
+      await channel.delete(
+        "Ticket setup failed before the welcome message was sent."
+      );
+    } catch (error) {
+      logger.warn("Failed to clean up ticket channel after setup error", {
+        channelId: channel.id,
+        ...buildDiscordErrorContext(error)
+      });
+    }
   }
 }
 
