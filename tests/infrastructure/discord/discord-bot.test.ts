@@ -36,6 +36,9 @@ function createConfig(): AppConfig {
       token: "token",
       guildId: "guild-id"
     },
+    members: {
+      newMemberRoleId: "new-member-role-id"
+    },
     tickets: {
       baseChannelId: "base-channel-id",
       supportRoleIds: []
@@ -144,5 +147,301 @@ describe("DiscordBot", () => {
         errorStatus: 404
       })
     );
+  });
+
+  it("assigns the configured default role when a member joins the configured guild", async () => {
+    const logger = new FakeLogger();
+    const bot = new DiscordBot(
+      createConfig(),
+      logger,
+      new DiscordCommandRegistry([]),
+      new DiscordButtonHandlerRegistry([]),
+      new DiscordModalHandlerRegistry([])
+    );
+    const member = {
+      id: "user-id",
+      guild: {
+        id: "guild-id"
+      },
+      roles: {
+        cache: {
+          has: vi.fn().mockReturnValue(false)
+        },
+        add: vi.fn().mockResolvedValue(undefined)
+      }
+    };
+
+    await expect(
+      (
+        bot as unknown as {
+          handleGuildMemberAddSafely(value: unknown): Promise<void>;
+        }
+      ).handleGuildMemberAddSafely(member)
+    ).resolves.toBeUndefined();
+
+    await vi.waitFor(() => {
+      expect(member.roles.add).toHaveBeenCalledWith(
+        "new-member-role-id",
+        "Assigned default role to new guild member automatically."
+      );
+      expect(logger.info).toHaveBeenCalledWith(
+        "Assigned default role to new guild member"
+      );
+    });
+  });
+
+  it("swallows member role assignment failures instead of rejecting the join event", async () => {
+    const logger = new FakeLogger();
+    const bot = new DiscordBot(
+      createConfig(),
+      logger,
+      new DiscordCommandRegistry([]),
+      new DiscordButtonHandlerRegistry([]),
+      new DiscordModalHandlerRegistry([])
+    );
+    const member = {
+      id: "user-id",
+      guild: {
+        id: "guild-id"
+      },
+      roles: {
+        cache: {
+          has: vi.fn().mockReturnValue(false)
+        },
+        add: vi.fn().mockRejectedValue({
+          code: 50013,
+          message: "Missing Permissions",
+          status: 403
+        })
+      }
+    };
+
+    await expect(
+      (
+        bot as unknown as {
+          handleGuildMemberAddSafely(value: unknown): Promise<void>;
+        }
+      ).handleGuildMemberAddSafely(member)
+    ).resolves.toBeUndefined();
+
+    await vi.waitFor(() => {
+      expect(logger.error).toHaveBeenCalledWith(
+        "Failed to assign default role to new guild member",
+        expect.objectContaining({
+          error: "Missing Permissions",
+          errorCode: 50013,
+          errorStatus: 403
+        })
+      );
+    });
+  });
+
+  it("limits concurrent default role assignments during a join burst", async () => {
+    const logger = new FakeLogger();
+    const bot = new DiscordBot(
+      createConfig(),
+      logger,
+      new DiscordCommandRegistry([]),
+      new DiscordButtonHandlerRegistry([]),
+      new DiscordModalHandlerRegistry([])
+    );
+    const addResolvers: Array<() => void> = [];
+    let activeAssignments = 0;
+    let maxActiveAssignments = 0;
+
+    const createMember = (id: string) => ({
+      id,
+      guild: {
+        id: "guild-id"
+      },
+      roles: {
+        cache: {
+          has: vi.fn().mockReturnValue(false)
+        },
+        add: vi.fn().mockImplementation(
+          () =>
+            new Promise<void>((resolve) => {
+              activeAssignments += 1;
+              maxActiveAssignments = Math.max(
+                maxActiveAssignments,
+                activeAssignments
+              );
+              addResolvers.push(() => {
+                activeAssignments -= 1;
+                resolve();
+              });
+            })
+        )
+      }
+    });
+
+    const members = Array.from({ length: 7 }, (_, index) =>
+      createMember(`user-${index}`)
+    );
+
+    await Promise.all(
+      members.map((member) =>
+        (
+          bot as unknown as {
+            handleGuildMemberAddSafely(value: unknown): Promise<void>;
+          }
+        ).handleGuildMemberAddSafely(member)
+      )
+    );
+
+    await vi.waitFor(() => {
+      expect(
+        members.reduce(
+          (sum, member) => sum + member.roles.add.mock.calls.length,
+          0
+        )
+      ).toBe(5);
+      expect(maxActiveAssignments).toBe(5);
+    });
+
+    for (const resolve of addResolvers.splice(0, 5)) {
+      resolve();
+    }
+
+    await vi.waitFor(() => {
+      expect(
+        members.reduce(
+          (sum, member) => sum + member.roles.add.mock.calls.length,
+          0
+        )
+      ).toBe(7);
+    });
+
+    for (const resolve of addResolvers.splice(0)) {
+      resolve();
+    }
+
+    await vi.waitFor(() => {
+      expect(maxActiveAssignments).toBe(5);
+      expect(
+        logger.info.mock.calls.filter(
+          ([message]) => message === "Assigned default role to new guild member"
+        )
+      ).toHaveLength(7);
+    });
+  });
+
+  it("dedupes repeated default role assignment requests for the same member", async () => {
+    const logger = new FakeLogger();
+    const bot = new DiscordBot(
+      createConfig(),
+      logger,
+      new DiscordCommandRegistry([]),
+      new DiscordButtonHandlerRegistry([]),
+      new DiscordModalHandlerRegistry([])
+    );
+    let resolveAssignment!: () => void;
+    const member = {
+      id: "user-id",
+      guild: {
+        id: "guild-id"
+      },
+      roles: {
+        cache: {
+          has: vi.fn().mockReturnValue(false)
+        },
+        add: vi.fn().mockImplementation(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveAssignment = resolve;
+            })
+        )
+      }
+    };
+
+    await Promise.all([
+      (
+        bot as unknown as {
+          handleGuildMemberAddSafely(value: unknown): Promise<void>;
+        }
+      ).handleGuildMemberAddSafely(member),
+      (
+        bot as unknown as {
+          handleGuildMemberAddSafely(value: unknown): Promise<void>;
+        }
+      ).handleGuildMemberAddSafely(member)
+    ]);
+
+    await vi.waitFor(() => {
+      expect(member.roles.add).toHaveBeenCalledTimes(1);
+    });
+
+    resolveAssignment();
+
+    await vi.waitFor(() => {
+      expect(logger.debug).toHaveBeenCalledWith(
+        "Skipped duplicate default role assignment request"
+      );
+    });
+  });
+
+  it("retries transient default role assignment failures with backoff", async () => {
+    vi.useFakeTimers();
+
+    try {
+      const logger = new FakeLogger();
+      const bot = new DiscordBot(
+        createConfig(),
+        logger,
+        new DiscordCommandRegistry([]),
+        new DiscordButtonHandlerRegistry([]),
+        new DiscordModalHandlerRegistry([])
+      );
+      const member = {
+        id: "user-id",
+        guild: {
+          id: "guild-id"
+        },
+        roles: {
+          cache: {
+            has: vi.fn().mockReturnValue(false)
+          },
+          add: vi
+            .fn()
+            .mockRejectedValueOnce({
+              code: 0,
+              message: "Service Unavailable",
+              status: 503
+            })
+            .mockResolvedValueOnce(undefined)
+        }
+      };
+
+      await (
+        bot as unknown as {
+          handleGuildMemberAddSafely(value: unknown): Promise<void>;
+        }
+      ).handleGuildMemberAddSafely(member);
+
+      await vi.waitFor(() => {
+        expect(member.roles.add).toHaveBeenCalledTimes(1);
+        expect(logger.warn).toHaveBeenCalledWith(
+          "Retrying default role assignment for new guild member",
+          expect.objectContaining({
+            attempt: 2,
+            retryDelayMs: 250,
+            error: "Service Unavailable",
+            errorCode: 0,
+            errorStatus: 503
+          })
+        );
+      });
+
+      await vi.advanceTimersByTimeAsync(250);
+
+      await vi.waitFor(() => {
+        expect(member.roles.add).toHaveBeenCalledTimes(2);
+        expect(logger.info).toHaveBeenCalledWith(
+          "Assigned default role to new guild member"
+        );
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

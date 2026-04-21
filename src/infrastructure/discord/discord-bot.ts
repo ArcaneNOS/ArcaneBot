@@ -4,6 +4,7 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  type GuildMember,
   MessageFlags,
   REST,
   Routes,
@@ -34,12 +35,36 @@ type ErrorRecoverableInteraction = ReplyOnlyInteraction & {
   editReply(options: unknown): Promise<unknown>;
 };
 
+interface GuildMemberRoleAssignmentJob {
+  readonly key: string;
+  readonly member: GuildMember;
+  readonly logger: LoggerPort;
+  readonly attempt: number;
+}
+
 export class DiscordBot {
+  private static readonly guildMemberRoleAssignmentConcurrency = 5;
+
+  private static readonly guildMemberRoleAssignmentMaxAttempts = 3;
+
+  private static readonly guildMemberRoleAssignmentRetryBaseDelayMs = 250;
+
   private readonly client = new Client({
-    intents: [GatewayIntentBits.Guilds]
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers]
   });
 
   private readonly rest: REST;
+
+  private readonly pendingGuildMemberRoleAssignments = new Set<string>();
+
+  private readonly guildMemberRoleAssignmentQueue: GuildMemberRoleAssignmentJob[] =
+    [];
+
+  private readonly guildMemberRoleAssignmentRetryTimers = new Set<
+    ReturnType<typeof setTimeout>
+  >();
+
+  private activeGuildMemberRoleAssignments = 0;
 
   public constructor(
     private readonly config: AppConfig,
@@ -63,6 +88,13 @@ export class DiscordBot {
   }
 
   public async stop(): Promise<void> {
+    for (const timer of this.guildMemberRoleAssignmentRetryTimers) {
+      clearTimeout(timer);
+    }
+
+    this.guildMemberRoleAssignmentRetryTimers.clear();
+    this.pendingGuildMemberRoleAssignments.clear();
+    this.guildMemberRoleAssignmentQueue.length = 0;
     this.client.destroy();
   }
 
@@ -94,6 +126,10 @@ export class DiscordBot {
 
     this.client.on(Events.InteractionCreate, (interaction) => {
       void this.handleInteractionSafely(interaction);
+    });
+
+    this.client.on(Events.GuildMemberAdd, (member) => {
+      void this.handleGuildMemberAddSafely(member);
     });
   }
 
@@ -207,6 +243,16 @@ export class DiscordBot {
         );
       }
     }
+  }
+
+  private async handleGuildMemberAddSafely(member: GuildMember): Promise<void> {
+    const memberLogger = this.logger.child({
+      guildId: member.guild.id,
+      userId: member.id,
+      roleId: this.config.members.newMemberRoleId
+    });
+
+    this.enqueueGuildMemberRoleAssignment(member, memberLogger);
   }
 
   private async handleChatInputCommand(
@@ -327,6 +373,155 @@ export class DiscordBot {
         modalLogger
       );
     }
+  }
+
+  private async handleGuildMemberAdd(
+    member: GuildMember,
+    logger: LoggerPort
+  ): Promise<void> {
+    if (member.guild.id !== this.config.discord.guildId) {
+      logger.warn("Rejected new member event from unexpected guild", {
+        guildId: member.guild.id
+      });
+      return;
+    }
+
+    if (member.roles.cache.has(this.config.members.newMemberRoleId)) {
+      logger.info("New guild member already has the configured default role");
+      return;
+    }
+
+    await member.roles.add(
+      this.config.members.newMemberRoleId,
+      "Assigned default role to new guild member automatically."
+    );
+
+    logger.info("Assigned default role to new guild member");
+  }
+
+  private enqueueGuildMemberRoleAssignment(
+    member: GuildMember,
+    logger: LoggerPort
+  ): void {
+    const key = this.buildGuildMemberRoleAssignmentKey(member);
+    if (this.pendingGuildMemberRoleAssignments.has(key)) {
+      logger.debug("Skipped duplicate default role assignment request");
+      return;
+    }
+
+    this.pendingGuildMemberRoleAssignments.add(key);
+    this.guildMemberRoleAssignmentQueue.push({
+      key,
+      member,
+      logger,
+      attempt: 1
+    });
+    this.drainGuildMemberRoleAssignmentQueue();
+  }
+
+  private drainGuildMemberRoleAssignmentQueue(): void {
+    while (
+      this.activeGuildMemberRoleAssignments <
+      DiscordBot.guildMemberRoleAssignmentConcurrency
+    ) {
+      const job = this.guildMemberRoleAssignmentQueue.shift();
+      if (!job) {
+        return;
+      }
+
+      this.activeGuildMemberRoleAssignments += 1;
+      void this.processGuildMemberRoleAssignment(job);
+    }
+  }
+
+  private async processGuildMemberRoleAssignment(
+    job: GuildMemberRoleAssignmentJob
+  ): Promise<void> {
+    let completed = false;
+
+    try {
+      await this.handleGuildMemberAdd(job.member, job.logger);
+      completed = true;
+    } catch (error) {
+      if (this.shouldRetryGuildMemberRoleAssignment(error, job.attempt)) {
+        const nextAttempt = job.attempt + 1;
+        const retryDelayMs =
+          this.getGuildMemberRoleAssignmentRetryDelayMs(job.attempt);
+
+        job.logger.warn("Retrying default role assignment for new guild member", {
+          attempt: nextAttempt,
+          retryDelayMs,
+          ...buildDiscordErrorContext(error)
+        });
+
+        this.scheduleGuildMemberRoleAssignmentRetry({
+          ...job,
+          attempt: nextAttempt
+        }, retryDelayMs);
+      } else {
+        completed = true;
+        job.logger.error(
+          "Failed to assign default role to new guild member",
+          buildDiscordErrorContext(error)
+        );
+      }
+    } finally {
+      this.activeGuildMemberRoleAssignments -= 1;
+
+      if (completed) {
+        this.pendingGuildMemberRoleAssignments.delete(job.key);
+      }
+
+      this.drainGuildMemberRoleAssignmentQueue();
+    }
+  }
+
+  private scheduleGuildMemberRoleAssignmentRetry(
+    job: GuildMemberRoleAssignmentJob,
+    retryDelayMs: number
+  ): void {
+    const timer = setTimeout(() => {
+      this.guildMemberRoleAssignmentRetryTimers.delete(timer);
+      this.guildMemberRoleAssignmentQueue.push(job);
+      this.drainGuildMemberRoleAssignmentQueue();
+    }, retryDelayMs);
+
+    this.guildMemberRoleAssignmentRetryTimers.add(timer);
+  }
+
+  private shouldRetryGuildMemberRoleAssignment(
+    error: unknown,
+    attempt: number
+  ): boolean {
+    if (attempt >= DiscordBot.guildMemberRoleAssignmentMaxAttempts) {
+      return false;
+    }
+
+    return (
+      this.getDiscordErrorStatus(error) === 429 ||
+      (this.getDiscordErrorStatus(error) ?? 0) >= 500
+    );
+  }
+
+  private getGuildMemberRoleAssignmentRetryDelayMs(attempt: number): number {
+    return attempt * DiscordBot.guildMemberRoleAssignmentRetryBaseDelayMs;
+  }
+
+  private buildGuildMemberRoleAssignmentKey(member: GuildMember): string {
+    return `${member.guild.id}:${member.id}`;
+  }
+
+  private getDiscordErrorStatus(error: unknown): number | undefined {
+    if (
+      typeof error !== "object" ||
+      error === null ||
+      !("status" in error) ||
+      typeof error.status !== "number"
+    ) {
+      return undefined;
+    }
+
+    return error.status;
   }
 
   private async trySendCommandErrorResponse(

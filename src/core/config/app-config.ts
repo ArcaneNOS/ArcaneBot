@@ -8,6 +8,10 @@ const appConfigSchema = z.object({
   DISCORD_GUILD_ID: z
     .string()
     .regex(/^\d+$/, "DISCORD_GUILD_ID must be a Discord snowflake"),
+  NEW_MEMBER_ROLE_ID: z
+    .string()
+    .regex(/^\d+$/, "NEW_MEMBER_ROLE_ID must be a Discord snowflake")
+    .default("1495916764201095340"),
   TICKET_BASE_CHANNEL_ID: z
     .string()
     .regex(/^\d+$/, "TICKET_BASE_CHANNEL_ID must be a Discord snowflake")
@@ -27,6 +31,9 @@ export interface AppConfig {
   readonly discord: {
     readonly token: string;
     readonly guildId: string;
+  };
+  readonly members: {
+    readonly newMemberRoleId: string;
   };
   readonly tickets: {
     readonly baseChannelId: string;
@@ -63,6 +70,9 @@ export function loadAppConfig(
     discord: {
       token: parsed.DISCORD_TOKEN,
       guildId: parsed.DISCORD_GUILD_ID
+    },
+    members: {
+      newMemberRoleId: parsed.NEW_MEMBER_ROLE_ID
     },
     tickets: {
       baseChannelId: parsed.TICKET_BASE_CHANNEL_ID,

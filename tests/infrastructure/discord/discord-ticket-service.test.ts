@@ -11,6 +11,9 @@ function createConfig(): AppConfig {
       token: "token",
       guildId: "guild-id"
     },
+    members: {
+      newMemberRoleId: "new-member-role-id"
+    },
     tickets: {
       baseChannelId: "base-channel-id",
       supportRoleIds: ["support-role-id"]

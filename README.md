@@ -52,6 +52,7 @@ Clean architecture rules used here:
 2. Copy `.env.example` to `.env` and fill in:
    - `DISCORD_TOKEN`
    - `DISCORD_GUILD_ID`
+   - optionally `NEW_MEMBER_ROLE_ID`
    - optionally `TICKET_BASE_CHANNEL_ID`
    - optionally `TICKET_SUPPORT_ROLE_IDS`
 
@@ -88,6 +89,7 @@ The sample scaffold already includes:
 
 ## Ticket System
 
+- `NEW_MEMBER_ROLE_ID` is automatically assigned to members who join the configured guild.
 - `TICKET_BASE_CHANNEL_ID` is the channel where `/ticket panel` posts the open-ticket button.
 - New ticket channels are created under the same category as that base channel when it has one.
 - Only the ticket opener and support roles can see the channel.
@@ -100,3 +102,5 @@ The sample scaffold already includes:
   - `1495921335678009455`
   - `1495917489404510378`
 - Users can only have one open ticket at a time.
+- The bot needs the `Manage Roles` permission, and its highest role must be above `NEW_MEMBER_ROLE_ID`.
+- The bot also needs the Server Members Intent enabled because join-role assignment listens for member join events.
