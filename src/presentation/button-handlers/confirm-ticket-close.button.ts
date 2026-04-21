@@ -1,5 +1,6 @@
 import { MessageFlags } from "discord.js";
 
+import { isDiscordApiErrorCode } from "../../infrastructure/discord/discord-api-error";
 import type { DiscordTicketService } from "../../infrastructure/discord/discord-ticket-service";
 import type {
   ButtonHandler,
@@ -58,6 +59,21 @@ export class ConfirmTicketCloseButtonHandler implements ButtonHandler {
       ownerId: this.ticketService.getTicketOwnerId(channel)
     });
 
-    await channel.delete(`Ticket closed by ${interaction.user.tag}`);
+    try {
+      await channel.delete(`Ticket closed by ${interaction.user.tag}`);
+    } catch (error) {
+      if (isDiscordApiErrorCode(error, 10003)) {
+        logger.warn("Ticket channel was already deleted before close completed", {
+          channelId: channel.id
+        });
+
+        await interaction.editReply({
+          content: "This ticket was already closed."
+        });
+        return;
+      }
+
+      throw error;
+    }
   }
 }

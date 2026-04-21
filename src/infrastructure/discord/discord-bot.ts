@@ -15,9 +15,24 @@ import type { ButtonInteraction } from "discord.js";
 
 import type { LoggerPort } from "../../application/ports/logger.port";
 import type { AppConfig } from "../../core/config/app-config";
+import {
+  buildDiscordErrorContext,
+  isDiscordApiErrorCode
+} from "./discord-api-error";
 import type { DiscordButtonHandlerRegistry } from "./discord-button-handler-registry";
 import type { DiscordCommandRegistry } from "./discord-command-registry";
 import type { DiscordModalHandlerRegistry } from "./discord-modal-handler-registry";
+
+type ReplyOnlyInteraction = {
+  reply(options: unknown): Promise<unknown>;
+};
+
+type ErrorRecoverableInteraction = ReplyOnlyInteraction & {
+  readonly deferred: boolean;
+  readonly replied: boolean;
+  followUp(options: unknown): Promise<unknown>;
+  editReply(options: unknown): Promise<unknown>;
+};
 
 export class DiscordBot {
   private readonly client = new Client({
@@ -70,8 +85,15 @@ export class DiscordBot {
       }
     });
 
-    this.client.on(Events.InteractionCreate, async (interaction) => {
-      await this.handleInteraction(interaction);
+    this.client.on(Events.Error, (error) => {
+      this.logger.error(
+        "Discord client emitted an error",
+        buildDiscordErrorContext(error)
+      );
+    });
+
+    this.client.on(Events.InteractionCreate, (interaction) => {
+      void this.handleInteractionSafely(interaction);
     });
   }
 
@@ -127,6 +149,66 @@ export class DiscordBot {
     }
   }
 
+  private async handleInteractionSafely(
+    interaction: Interaction
+  ): Promise<void> {
+    try {
+      await this.handleInteraction(interaction);
+    } catch (error) {
+      const interactionLogger = this.logger.child({
+        interactionId: interaction.id,
+        guildId: interaction.guildId,
+        interactionName: interaction.isChatInputCommand()
+          ? interaction.commandName
+          : interaction.isButton() || interaction.isModalSubmit()
+            ? interaction.customId
+            : String(interaction.type),
+        userId: interaction.user.id
+      });
+
+      interactionLogger.error(
+        "Unhandled interaction failure",
+        buildDiscordErrorContext(error)
+      );
+
+      if (interaction.isChatInputCommand()) {
+        await this.trySendCommandErrorResponse(
+          interaction,
+          "An unexpected error occurred while handling this command.",
+          interactionLogger
+        );
+        return;
+      }
+
+      if (interaction.isButton()) {
+        await this.trySendButtonOrModalErrorResponse(
+          interaction,
+          "An unexpected error occurred while handling this action.",
+          interactionLogger
+        );
+        return;
+      }
+
+      if (interaction.isModalSubmit()) {
+        await this.trySendButtonOrModalErrorResponse(
+          interaction,
+          "An unexpected error occurred while handling this form.",
+          interactionLogger
+        );
+        return;
+      }
+
+      if (interaction.isRepliable()) {
+        await this.trySendInitialEphemeralReply(
+          interaction,
+          "An unexpected error occurred while handling this interaction.",
+          interactionLogger,
+          "Failed to send fallback interaction error response"
+        );
+      }
+    }
+  }
+
   private async handleChatInputCommand(
     interaction: ChatInputCommandInteraction
   ): Promise<void> {
@@ -159,17 +241,11 @@ export class DiscordBot {
         error: error instanceof Error ? error.message : String(error)
       });
 
-      if (interaction.deferred || interaction.replied) {
-        await interaction.editReply({
-          content: "An unexpected error occurred while handling this command."
-        });
-        return;
-      }
-
-      await interaction.reply({
-        content: "An unexpected error occurred while handling this command.",
-        flags: MessageFlags.Ephemeral
-      });
+      await this.trySendCommandErrorResponse(
+        interaction,
+        "An unexpected error occurred while handling this command.",
+        commandLogger
+      );
     }
   }
 
@@ -205,18 +281,11 @@ export class DiscordBot {
         error: error instanceof Error ? error.message : String(error)
       });
 
-      if (interaction.deferred || interaction.replied) {
-        await interaction.followUp({
-          content: "An unexpected error occurred while handling this action.",
-          flags: MessageFlags.Ephemeral
-        });
-        return;
-      }
-
-      await interaction.reply({
-        content: "An unexpected error occurred while handling this action.",
-        flags: MessageFlags.Ephemeral
-      });
+      await this.trySendButtonOrModalErrorResponse(
+        interaction,
+        "An unexpected error occurred while handling this action.",
+        buttonLogger
+      );
     }
   }
 
@@ -252,18 +321,93 @@ export class DiscordBot {
         error: error instanceof Error ? error.message : String(error)
       });
 
-      if (interaction.deferred || interaction.replied) {
-        await interaction.followUp({
-          content: "An unexpected error occurred while handling this form.",
+      await this.trySendButtonOrModalErrorResponse(
+        interaction,
+        "An unexpected error occurred while handling this form.",
+        modalLogger
+      );
+    }
+  }
+
+  private async trySendCommandErrorResponse(
+    interaction: ErrorRecoverableInteraction,
+    content: string,
+    logger: LoggerPort
+  ): Promise<void> {
+    if (interaction.deferred || interaction.replied) {
+      await this.tryPerformInteractionResponse(
+        () => interaction.editReply({ content }),
+        logger,
+        "Failed to send command error response"
+      );
+      return;
+    }
+
+    await this.trySendInitialEphemeralReply(
+      interaction,
+      content,
+      logger,
+      "Failed to send command error response"
+    );
+  }
+
+  private async trySendButtonOrModalErrorResponse(
+    interaction: ErrorRecoverableInteraction,
+    content: string,
+    logger: LoggerPort
+  ): Promise<void> {
+    if (interaction.deferred || interaction.replied) {
+      await this.tryPerformInteractionResponse(
+        () =>
+          interaction.followUp({
+            content,
+            flags: MessageFlags.Ephemeral
+          }),
+        logger,
+        "Failed to send button error response"
+      );
+      return;
+    }
+
+    await this.trySendInitialEphemeralReply(
+      interaction,
+      content,
+      logger,
+      "Failed to send button error response"
+    );
+  }
+
+  private async trySendInitialEphemeralReply(
+    interaction: ReplyOnlyInteraction,
+    content: string,
+    logger: LoggerPort,
+    failureMessage: string
+  ): Promise<void> {
+    await this.tryPerformInteractionResponse(
+      () =>
+        interaction.reply({
+          content,
           flags: MessageFlags.Ephemeral
-        });
+        }),
+      logger,
+      failureMessage
+    );
+  }
+
+  private async tryPerformInteractionResponse(
+    response: () => Promise<unknown>,
+    logger: LoggerPort,
+    failureMessage: string
+  ): Promise<void> {
+    try {
+      await response();
+    } catch (error) {
+      if (isDiscordApiErrorCode(error, 10003, 10015, 10062, 40060)) {
+        logger.warn(failureMessage, buildDiscordErrorContext(error));
         return;
       }
 
-      await interaction.reply({
-        content: "An unexpected error occurred while handling this form.",
-        flags: MessageFlags.Ephemeral
-      });
+      logger.error(failureMessage, buildDiscordErrorContext(error));
     }
   }
 }
