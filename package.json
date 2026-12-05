@@ -2,7 +2,7 @@
   "name": "arcane-bot",
   "version": "1.0.0",
   "private": true,
-  "description": "Company-grade Discord bot scaffold with clean architecture and instant guild slash-command sync.",
+  "description": "Single-guild Discord bot for support tickets and member onboarding.",
   "engines": {
     "node": ">=20.11.0"
   },
@@ -12,7 +12,7 @@
     "start": "node dist/main.js",
     "lint": "eslint .",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.check.json",
     "format": "prettier --check .",
     "format:write": "prettier --write ."
   },
